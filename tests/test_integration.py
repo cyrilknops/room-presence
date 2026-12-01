@@ -282,3 +282,70 @@ async def test_motion_room_picks_likely_room_or_none(hass: HomeAssistant) -> Non
     st = hass.states.get(ents["motion_room"])
     assert st.state == "Living Room" and st.attributes["rssi"] == -60
 
+
+
+async def test_set_room_corrects_and_learns_a_room_without_scanner(hass: HomeAssistant, hass_storage) -> None:
+    fake = FakeBT()
+    entry, living, kitchen = await _setup(hass, fake)
+    hall = ar.async_get(hass).async_create("Hall")  # no Bluetooth proxy in the hall
+    _step(hass, entry, fake, living=-75, kitchen=-70)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.cyril_room").state == "Kitchen"
+
+    with patch("custom_components.room_presence.tracker.bluetooth", fake):
+        await hass.services.async_call(
+            DOMAIN, "set_room", {"entity_id": "sensor.cyril_room", "room": hall.id, "hold": 0}, blocking=True
+        )
+    await hass.async_block_till_done()
+    state = hass.states.get("sensor.cyril_room")
+    assert state.state == "Hall"
+    assert state.attributes["patterns"] == {hall.id: 1}
+    assert state.attributes["last_correction"]["learned"] is True
+
+    # The phone stays: more patterns in the next seconds, and the learned pattern keeps the hall
+    for _ in range(12):
+        _step(hass, entry, fake, living=-75, kitchen=-70)
+    await hass.async_block_till_done()
+    state = hass.states.get("sensor.cyril_room")
+    assert state.state == "Hall"
+    assert state.attributes["learned_area"] == hall.id
+    assert entry.runtime_data.engine.pattern_counts()[hall.id] >= 3
+
+    # Walk to the kitchen: far from the hall pattern, the kitchen wins
+    for _ in range(10):
+        _step(hass, entry, fake, living=-90, kitchen=-50)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.cyril_room").state == "Kitchen"
+
+    # Forget
+    with patch("custom_components.room_presence.tracker.bluetooth", fake):
+        await hass.services.async_call(DOMAIN, "forget_patterns", {"entity_id": "sensor.cyril_room"}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.cyril_room").attributes["patterns"] == {}
+
+
+async def test_patterns_are_saved_and_loaded(hass: HomeAssistant, hass_storage) -> None:
+    fake = FakeBT()
+    entry, living, kitchen = await _setup(hass, fake)
+    hall = ar.async_get(hass).async_create("Hall")
+    _step(hass, entry, fake, living=-75, kitchen=-70)
+    with patch("custom_components.room_presence.tracker.bluetooth", fake):
+        await hass.services.async_call(DOMAIN, "set_room", {"entity_id": "sensor.cyril_room", "room": hall.id}, blocking=True)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+    stored = hass_storage[f"{DOMAIN}.{entry.entry_id}.patterns"]["data"]["patterns"]
+    assert stored == [{"area": hall.id, "values": {LIVING: -75.0, KITCHEN: -70.0}}]
+    with patch("custom_components.room_presence.tracker.bluetooth", fake):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.runtime_data.engine.pattern_counts() == {hall.id: 1}
+
+
+async def test_set_room_unknown_area(hass: HomeAssistant) -> None:
+    from homeassistant.exceptions import ServiceValidationError
+
+    fake = FakeBT()
+    entry, living, kitchen = await _setup(hass, fake)
+    _step(hass, entry, fake, living=-60, kitchen=-80)
+    with pytest.raises(ServiceValidationError), patch("custom_components.room_presence.tracker.bluetooth", fake):
+        await hass.services.async_call(DOMAIN, "set_room", {"entity_id": "sensor.cyril_room", "room": "nope"}, blocking=True)

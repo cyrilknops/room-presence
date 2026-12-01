@@ -13,6 +13,13 @@ Rules:
 - When the Wi-Fi access point says another floor, a switch to that other floor is harder.
 - When no scanner in the current room hears the beacon for `lost_after` seconds,
   the strongest room wins at once.
+
+Learned rooms (corrections from a person):
+- A correction puts the beacon in a room at once and holds it there for `hold` seconds
+  (or until the phone moves). It also saves the signal pattern (the value of every scanner).
+- With saved patterns, the nearest patterns (k nearest neighbours) can name the room,
+  also a room without a scanner. When they agree well enough, that room wins (after the dwell time),
+  else the normal rules above decide.
 """
 
 from __future__ import annotations
@@ -42,6 +49,13 @@ class Settings:
     floor_penalty: float = 6.0  # dB
     lost_after: float = 5.0  # s without any sample in the current room
     away_after: float = 90.0
+    # Learned patterns
+    learn_k: int = 5  # nearest patterns that vote
+    learn_share: float = 0.6  # part of the votes a room needs
+    learn_distance: float = 9.0  # dB (RMS over the scanners): a pattern further away does not count
+    learn_missing: float = -100.0  # dBm for a scanner that does not hear the beacon
+    learn_max: int = 40  # patterns kept per room (the oldest go first)
+    hold: float = 300.0  # s a correction holds the room (unless the phone moves)
 
 
 @dataclass
@@ -63,6 +77,8 @@ class Decision:
     reason: str
     areas: dict[str, float]
     changed: bool
+    learned: str | None = None  # room of the nearest learned patterns (when they agree)
+    learned_share: float | None = None
 
 
 class RoomEngine:
@@ -85,6 +101,12 @@ class RoomEngine:
         self._cand: str | None = None
         self._cand_since = 0.0
         self.switched_at: float | None = None
+        # Learned patterns: (area, {scanner: dBm}); scanners that are online now (None = all)
+        self.patterns: list[tuple[str, dict[str, float]]] = []
+        self.alive: set[str] | None = None
+        self.hold_until: float | None = None
+        self._hold_pattern: dict[str, float] | None = None
+        self._learned_now: tuple[str | None, float | None] = (None, None)
 
     # ------------------------------------------------------------ samples
     def add_sample(self, scanner: str, rssi: float, ts: float) -> None:
@@ -136,6 +158,69 @@ class RoomEngine:
                 areas[area] = value
         return areas
 
+    # ------------------------------------------------------------ learned patterns
+    def distance(self, a: dict[str, float], b: dict[str, float]) -> float | None:
+        """RMS difference in dB over the scanners that hear one of the two (and are online)."""
+        miss = self.settings.learn_missing
+        keys = {k for k in (a.keys() | b.keys()) if self.alive is None or k in self.alive}
+        if not keys:
+            return None
+        total = sum((max(a.get(k, miss), miss) - max(b.get(k, miss), miss)) ** 2 for k in keys)
+        return (total / len(keys)) ** 0.5
+
+    def classify(self, values: dict[str, float]) -> tuple[str | None, float, int]:
+        """Room of the nearest learned patterns: (area, share of the votes, votes)."""
+        s = self.settings
+        if not values or not self.patterns:
+            return None, 0.0, 0
+        near: list[tuple[float, str]] = []
+        for area, pattern in self.patterns:
+            d = self.distance(values, pattern)
+            if d is not None and d <= s.learn_distance:
+                near.append((d, area))
+        if not near:
+            return None, 0.0, 0
+        near.sort()
+        votes: dict[str, float] = {}
+        for d, area in near[: max(1, int(s.learn_k))]:
+            votes[area] = votes.get(area, 0.0) + 1.0 / (1.0 + d)
+        area = max(votes, key=votes.get)
+        return area, votes[area] / sum(votes.values()), len(near[: max(1, int(s.learn_k))])
+
+    def learn(self, area: str, values: dict[str, float]) -> bool:
+        """Save one pattern for a room. False when there is nothing to save."""
+        if not area or not values:
+            return False
+        self.patterns.append((area, dict(values)))
+        same = [i for i, (a, _) in enumerate(self.patterns) if a == area]
+        for i in reversed(same[: max(0, len(same) - int(self.settings.learn_max))]):
+            del self.patterns[i]
+        return True
+
+    def forget(self, area: str | None = None) -> int:
+        before = len(self.patterns)
+        self.patterns = [p for p in self.patterns if area and p[0] != area]
+        return before - len(self.patterns)
+
+    def correct(self, area: str, now: float, hold: float | None = None, values: dict[str, float] | None = None) -> None:
+        """A person says where the beacon is: switch at once and hold the room.
+
+        The hold ends after `hold` seconds, when the phone moves, or when the signal is far
+        from the pattern at the correction (the person walked away).
+        """
+        self._switch(area, now)
+        self.hold_until = now + (self.settings.hold if hold is None else hold)
+        self._hold_pattern = dict(values) if values else None
+
+    def pattern_counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for area, _ in self.patterns:
+            out[area] = out.get(area, 0) + 1
+        return out
+
+    def _has_scanner(self, area: str | None) -> bool:
+        return area is not None and area in self.scanner_area.values()
+
     # ------------------------------------------------------------ decision
     def _need(self, best: str, ctx: Context) -> tuple[float, float]:
         s = self.settings
@@ -165,16 +250,68 @@ class RoomEngine:
 
     def evaluate(self, now: float, ctx: Context | None = None) -> Decision:
         ctx = ctx or Context()
+        d = self._evaluate(now, ctx)
+        if d.learned is None and self.patterns:
+            d.learned, d.learned_share = self._learned_now
+        return d
+
+    def _candidate(self, new: str, now: float, dwell: float, reason: str, areas: dict[str, float],
+                   best: str | None) -> Decision:
+        """Switch to `new` when it stays the candidate for `dwell` seconds."""
+        if self._cand != new:
+            self._cand = new
+            self._cand_since = now
+        if now - self._cand_since >= dwell:
+            self._switch(new, now)
+            return Decision(new, best, None, reason, areas, True)
+        return Decision(self.area, best, None, f"wait {dwell - (now - self._cand_since):.1f} s", areas, False)
+
+    def _evaluate(self, now: float, ctx: Context) -> Decision:
         s = self.settings
         areas = self.area_values(now)
         best = max(areas, key=areas.get) if areas else None
         before = self.area
+        self._learned_now = (None, None)
 
         if not areas:
             if self.area and self.last_seen is not None and now - self.last_seen > s.away_after:
                 self._switch(None, now)
+                self.hold_until = None
                 return Decision(None, None, None, "away", areas, before is not None)
             return Decision(self.area, None, None, "no signal", areas, False)
+
+        # A correction holds the room for a while; the phone moving ends the hold
+        if self.hold_until is not None:
+            far = False
+            if self._hold_pattern:
+                dist = self.distance(self.scanner_values(now), self._hold_pattern)
+                far = dist is not None and dist > 1.5 * s.learn_distance
+            if ctx.moving or now >= self.hold_until or far:
+                self.hold_until = None
+            else:
+                return Decision(self.area, best, None, "correction", areas, False)
+
+        # Learned patterns first: they also know rooms without a scanner
+        learned, share, _ = self.classify(self.scanner_values(now))
+        if learned is not None:
+            self._learned_now = (learned, round(share, 2))
+        if learned is not None and share >= s.learn_share:
+            if self.area is None:
+                self._switch(learned, now)
+                return Decision(learned, best, None, "first (learned)", areas, True, learned, share)
+            if learned == self.area:
+                self._cand = None
+                return Decision(self.area, best, None, "learned", areas, False, learned, share)
+            _margin, dwell = self._need(learned, ctx)
+            d = self._candidate(learned, now, dwell, "learned", areas, best)
+            d.learned, d.learned_share = learned, share
+            return d
+
+        # In a room without a scanner (from a correction or a pattern) that the patterns do not confirm now:
+        # the strongest room takes over after the dwell time
+        if self.area is not None and not self._has_scanner(self.area):
+            _margin, dwell = self._need(best, ctx)
+            return self._candidate(best, now, dwell, "learned room left", areas, best)
 
         if self.area is None:
             self._switch(best, now)

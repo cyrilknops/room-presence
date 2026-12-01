@@ -1,0 +1,29 @@
+set_room:
+  target:
+    entity:
+      integration: room_presence
+      domain: sensor
+  fields:
+    room:
+      required: true
+      selector:
+        area:
+    learn:
+      default: true
+      selector:
+        boolean:
+    hold:
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: s
+forget_patterns:
+  target:
+    entity:
+      integration: room_presence
+      domain: sensor
+  fields:
+    room:
+      selector:
+        area:

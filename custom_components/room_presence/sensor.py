@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+import voluptuous as vol
+
+from homeassistant.components.bluetooth import MONOTONIC_TIME
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv, entity_platform, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -27,6 +31,21 @@ async def async_setup_entry(
     for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
         if ent.unique_id.startswith((f"{entry.entry_id}_source_", f"{entry.entry_id}_motion_")) and not ent.unique_id.endswith("_motion_room") or ent.unique_id == f"{entry.entry_id}_last_motion":
             ent_reg.async_remove(ent.entity_id)
+    # Corrections: "the beacon is in this room" (and learn the signal pattern), or forget the patterns.
+    # Any sensor of the tracker device can be the target.
+    platform = entity_platform.async_get_current_platform()
+    platform.async_register_entity_service(
+        "set_room",
+        {
+            vol.Required("room"): cv.string,
+            vol.Optional("learn", default=True): cv.boolean,
+            vol.Optional("hold"): vol.All(vol.Coerce(float), vol.Range(min=0, max=3600)),
+        },
+        "async_set_room",
+    )
+    platform.async_register_entity_service(
+        "forget_patterns", {vol.Optional("room"): cv.string}, "async_forget_patterns"
+    )
     async_add_entities(
         [
             RoomSensor(tracker),
@@ -57,6 +76,15 @@ class _Base(SensorEntity):
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(self.tracker.add_listener(self.async_write_ha_state))
 
+    async def async_set_room(self, room: str, learn: bool = True, hold: float | None = None) -> None:
+        try:
+            self.tracker.async_set_room(room, learn, hold)
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+
+    async def async_forget_patterns(self, room: str | None = None) -> None:
+        self.tracker.async_forget(room)
+
 
 class RoomSensor(_Base):
     """The room, with hold against noise. The state is the area name."""
@@ -64,7 +92,9 @@ class RoomSensor(_Base):
     _attr_translation_key = "room"
     _attr_icon = "mdi:home-account"
     # These change every few seconds: keep them out of the history database
-    _unrecorded_attributes = frozenset({"areas", "lead_db", "reason", "last_seen_s", "context", "wifi_floor"})
+    _unrecorded_attributes = frozenset(
+        {"areas", "scanners", "lead_db", "reason", "last_seen_s", "context", "wifi_floor", "learned_area", "learned_share", "hold_s"}
+    )
 
     def __init__(self, tracker: RoomTracker) -> None:
         super().__init__(tracker)
@@ -88,8 +118,15 @@ class RoomSensor(_Base):
             "reason": d.reason if d else None,
             "last_seen_s": t.last_seen_ago,
             "areas": {a: round(v, 1) for a, v in sorted((d.areas if d else {}).items(), key=lambda x: -x[1])[:6]},
+            # dBm per scanner (MAC) now, with the offsets: for a position on a floor plan (distance to every scanner)
+            "scanners": {sc: round(v, 1) for sc, v in sorted(t.engine.scanner_values(MONOTONIC_TIME()).items(), key=lambda x: -x[1])},
             "context": "moving" if ctx.moving else "still" if ctx.still else "normal",
             "wifi_floor": ctx.wifi_floor,
+            "learned_area": d.learned if d else None,
+            "learned_share": d.learned_share if d else None,
+            "hold_s": t.hold_left,
+            "patterns": t.engine.pattern_counts(),
+            "last_correction": t.last_correction,
         }
 
 

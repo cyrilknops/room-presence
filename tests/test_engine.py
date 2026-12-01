@@ -180,3 +180,94 @@ def test_faded_reading_below_floor_is_dropped():
     assert e.area_values(0) == {"living": -95}
     # 6 s later: -95 - (6 - 1.5) * 4 = -113, below -110
     assert e.area_values(6) == {}
+
+
+# ---------------------------------------------------------------- learned patterns and corrections
+LIVING_NOSCAN = {"K1": -70, "B1": -88}  # the living room has no scanner of its own in this test map
+
+
+def engine_noliving(**kw):
+    return RoomEngine(Settings(**kw), {"K1": "kitchen", "B1": "bedroom"}, {"kitchen": "main", "bedroom": "up", "living": "main"})
+
+
+def test_correction_switches_at_once_and_holds():
+    e = engine_noliving()
+    run(e, 0, 5, K1=-70, B1=-88)
+    assert e.area == "kitchen"
+    e.correct("living", 5.5)
+    d = run(e, 6, 60, K1=-60, B1=-88)
+    assert d.area == "living" and d.reason == "correction"
+
+
+def test_moving_phone_ends_the_hold():
+    e = engine_noliving()
+    run(e, 0, 2, K1=-70, B1=-88)
+    e.correct("living", 2.5)
+    d = run(e, 3, 10, ctx=Context(moving=True), K1=-55, B1=-88)
+    assert d.area == "kitchen"
+
+
+def test_learned_pattern_finds_room_without_scanner():
+    e = engine_noliving(hold=0)
+    run(e, 0, 5, **LIVING_NOSCAN)
+    assert e.area == "kitchen"
+    e.learn("living", e.scanner_values(5))
+    e.learn("kitchen", {"K1": -55, "B1": -85})
+    d = run(e, 5.5, 10, **LIVING_NOSCAN)
+    assert d.area == "living" and d.reason == "learned" and d.learned == "living"
+
+
+def test_learned_room_left_when_pattern_no_longer_matches():
+    e = engine_noliving(hold=0)
+    e.learn("living", LIVING_NOSCAN)
+    run(e, 0, 5, **LIVING_NOSCAN)
+    assert e.area == "living"
+    # Walk to the bedroom: far from the pattern, the bedroom scanner is strong
+    d = run(e, 5.5, 20, K1=-90, B1=-50)
+    assert d.area == "bedroom"
+
+
+def test_far_patterns_do_not_count():
+    e = engine_noliving(hold=0)
+    e.learn("living", {"K1": -70, "B1": -88})
+    assert e.classify({"K1": -50, "B1": -60})[0] is None
+    assert e.classify({"K1": -71, "B1": -86})[0] == "living"
+
+
+def test_offline_scanner_is_ignored_in_the_distance():
+    e = engine_noliving(hold=0)
+    e.learn("living", {"K1": -70, "B1": -60})
+    e.alive = {"K1"}
+    assert e.classify({"K1": -70})[0] == "living"
+
+
+def test_learn_keeps_the_newest_patterns_per_room():
+    e = engine_noliving(learn_max=3)
+    for i in range(5):
+        e.learn("living", {"K1": -70 - i})
+    e.learn("kitchen", {"K1": -50})
+    assert e.pattern_counts() == {"living": 3, "kitchen": 1}
+    assert [p[1]["K1"] for p in e.patterns if p[0] == "living"] == [-72, -73, -74]
+    assert e.forget("living") == 3 and e.pattern_counts() == {"kitchen": 1}
+    assert e.forget() == 1 and e.patterns == []
+
+
+def test_majority_vote_of_nearest_patterns():
+    e = engine_noliving(hold=0, learn_k=5, learn_share=0.6)
+    for v in (-70, -71, -69):
+        e.learn("living", {"K1": v, "B1": -88})
+    for v in (-73, -74):
+        e.learn("kitchen", {"K1": v, "B1": -88})
+    area, share, n = e.classify({"K1": -70, "B1": -88})
+    assert area == "living" and share > 0.6 and n == 5
+
+
+def test_hold_ends_when_the_signal_is_far_from_the_correction():
+    e = engine_noliving()
+    run(e, 0, 2, K1=-70, B1=-88)
+    e.correct("living", 2.5, values=e.scanner_values(2.5))
+    d = run(e, 3, 8, K1=-71, B1=-87)
+    assert d.area == "living" and d.reason == "correction"
+    # Upstairs: very different signal, no phone movement
+    d = run(e, 8.5, 25, K1=-95, B1=-50)
+    assert d.area == "bedroom"

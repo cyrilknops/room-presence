@@ -92,6 +92,13 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: RoomPre
             "motion_recent": sorted(ctx.motion_recent),
             "wifi_floor": ctx.wifi_floor,
         },
+        "learned": {
+            "patterns": engine.pattern_counts(),
+            "learned_area": d.learned if d else None,
+            "learned_share": d.learned_share if d else None,
+            "hold_s": tracker.hold_left,
+            "last_correction": tracker.last_correction,
+        },
         "beacon_addresses": {a: (round(now - t, 1) if t != float("inf") else "fixed") for a, t in tracker.addresses.items()},
         "access_points": tracker.ap_floor,
         "sources": sources,

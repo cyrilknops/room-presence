@@ -82,5 +82,35 @@
         "name": "Motion room"
       }
     }
+  },
+  "services": {
+    "set_room": {
+      "name": "Set room",
+      "description": "Tell Room Presence where the beacon is now. The room changes at once and is held for a while. With learn, the Bluetooth signal pattern is saved, so the room is found automatically later (also a room without a Bluetooth proxy).",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "The room (area) where the beacon is now."
+        },
+        "learn": {
+          "name": "Learn",
+          "description": "Save the signal pattern of this room for later."
+        },
+        "hold": {
+          "name": "Hold",
+          "description": "Seconds to keep this room, unless the phone moves. Default 300."
+        }
+      }
+    },
+    "forget_patterns": {
+      "name": "Forget learned rooms",
+      "description": "Remove the saved signal patterns of this beacon.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "Only the patterns of this room. Empty: all rooms."
+        }
+      }
+    }
   }
 }

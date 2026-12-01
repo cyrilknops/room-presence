@@ -24,8 +24,28 @@ Fast and stable room tracking for one BLE beacon (for example the iBeacon of the
 
 ## Entities
 
-- `sensor.<name>_room`: the room (area name). Attributes: `area_id`, `floor_id`, `lead_db`, `reason`, `areas` (dB per room), `context`.
+- `sensor.<name>_room`: the room (area name). Attributes: `area_id`, `floor_id`, `lead_db`, `reason`, `areas` (dB per room), `scanners` (dBm per scanner MAC now, with the offsets; for a position on a floor plan), `context`. The changing attributes are not saved in the history database.
 - `sensor.<name>_strongest_room` (diagnostic): the strongest room at this moment, without hold. Use it to compare.
+
+## Corrections and learned rooms
+
+When the room is wrong, tell the tracker the right room:
+
+```yaml
+action: room_presence.set_room
+target:
+  entity_id: sensor.cyril_room
+data:
+  room: living_room   # area id
+  learn: true         # default: save the signal pattern
+  hold: 300           # default: seconds to keep this room
+```
+
+- The room changes at once. It stays until the hold time ends, the phone moves, or the signal is far from the signal at the correction.
+- With `learn`, the value of every Bluetooth proxy is saved as a pattern for that room (one now, and more in the next 30 s while the phone stays there). Up to 40 patterns per room are kept.
+- Later the nearest patterns (k nearest neighbours) name the room when they agree. This also finds rooms without a Bluetooth proxy of their own. When no pattern is near, the normal strongest-room rules decide.
+- `room_presence.forget_patterns` removes the patterns (all, or of one `room`).
+- The room sensor shows `learned_area`, `learned_share`, `patterns` (per room) and `last_correction`.
 
 ## Setup
 

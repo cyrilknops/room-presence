@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 DOMAIN: Final = "room_presence"
-VERSION: Final = "2026.11.11"
+VERSION: Final = "2026.12.1"
 
 CONF_BEACON: Final = "beacon"  # iBeacon "uuid_major_minor" or a fixed MAC address
 CONF_INTERACTIVE: Final = "interactive_entity"
@@ -28,6 +28,8 @@ TUNING: Final = {
 }
 
 UPDATE_INTERVAL: Final = 1.0  # s
+LEARN_SECONDS: Final = 30.0  # s after a correction that more patterns are saved (when the phone stays)
+LEARN_EVERY: Final = 5.0  # s between two saved patterns in that time
 ADDRESS_TTL: Final = 1800.0  # s that a learned beacon address stays in use
 SCREEN_ON_MOVING: Final = 15.0  # s after the screen turns on that the phone counts as moving
 MOVING_ACTIVITIES: Final = {"walking", "running", "on_foot", "on_bicycle", "in_vehicle"}

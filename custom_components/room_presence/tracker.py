@@ -13,6 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -23,7 +24,10 @@ from .const import (
     CONF_BSSID_FLOORS,
     CONF_INTERACTIVE,
     CONF_USE_MOTION,
+    DOMAIN,
     IBEACON_MANUFACTURER_ID,
+    LEARN_EVERY,
+    LEARN_SECONDS,
     MOTION_CLASSES,
     MOTION_SKIP,
     MOTION_SKIP_PLATFORMS,
@@ -143,9 +147,20 @@ class RoomTracker:
         self._map_at = -1e9
         self._screen_on_at: float | None = None
         self._last_interactive: str | None = None
+        # Learned room patterns (corrections), saved per tracker
+        self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.patterns")
+        # Learning after a correction: area, until, next save, pattern at the correction
+        self._learning: tuple[str, float, float, dict[str, float]] | None = None
+        self.last_correction: dict[str, Any] | None = None
 
     # -------------------------------------------------------------- setup
     async def async_start(self) -> None:
+        data = await self._store.async_load() or {}
+        self.engine.patterns = [
+            (p["area"], {k: float(v) for k, v in p["values"].items()})
+            for p in data.get("patterns", [])
+            if p.get("area") and isinstance(p.get("values"), dict)
+        ]
         if self.mode == "ibeacon":
             matcher = bluetooth.BluetoothCallbackMatcher(
                 manufacturer_id=IBEACON_MANUFACTURER_ID,
@@ -165,6 +180,8 @@ class RoomTracker:
 
     @callback
     def async_stop(self) -> None:
+        if self._store is not None:
+            self._save(now=True)
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
@@ -192,8 +209,10 @@ class RoomTracker:
         dev_reg = dr.async_get(self.hass)
         area_reg = ar.async_get(self.hass)
         scanner_area: dict[str, str] = {}
+        alive: set[str] = set()
         for scanner in bluetooth.async_current_scanners(self.hass):
             source = scanner.source.upper()
+            alive.add(source)
             device = None
             for kind in (dr.CONNECTION_BLUETOOTH, dr.CONNECTION_NETWORK_MAC):
                 device = dev_reg.async_get_device(connections={(kind, source)}) or dev_reg.async_get_device(
@@ -207,6 +226,8 @@ class RoomTracker:
             name = re.sub(r"\s*\([0-9A-Fa-f:]{17}\)\s*$", "", name or source).strip() or source
             self.sources[source] = name
         self.engine.scanner_area = scanner_area
+        # Patterns compare only scanners that are online now
+        self.engine.alive = alive or None
         self.engine.area_floor = {a.id: a.floor_id for a in area_reg.async_list_areas()}
         # Access points (any device with a MAC and an area on a floor) for the Wi-Fi floor
         ap_floor: dict[str, str] = {}
@@ -346,9 +367,73 @@ class RoomTracker:
             _LOGGER.debug("%s: %s -> %s (%s)", self.entry.title, self.decision and self.decision.area, decision.area, decision.reason)
         self.decision = decision
         self.raw_best = decision.best
+        self._learn_more(now)
         if changed or int(now) % 5 == 0:
             for update in list(self._listeners):
                 update()
+
+    # -------------------------------------------------------------- corrections and learning
+    def _save(self, now: bool = False) -> None:
+        def data() -> dict[str, Any]:
+            return {"patterns": [{"area": a, "values": {k: round(v, 1) for k, v in vals.items()}} for a, vals in self.engine.patterns]}
+
+        if now:
+            self.hass.async_create_task(self._store.async_save(data()), eager_start=False)
+        else:
+            self._store.async_delay_save(data, 10)
+
+    def _learn_more(self, now: float) -> None:
+        """Some seconds after a correction: save more patterns while the phone stays in that room."""
+        if self._learning is None:
+            return
+        area, until, next_at, first = self._learning
+        if now > until or self.engine.area != area or self.context.moving:
+            self._learning = None
+            return
+        if now >= next_at:
+            values = self.engine.scanner_values(now)
+            dist = self.engine.distance(values, first) if first else None
+            if dist is not None and dist > self.engine.settings.learn_distance:
+                # The signal is very different now: the person walked away, stop learning
+                self._learning = None
+                return
+            if self.engine.learn(area, values):
+                self._save()
+            self._learning = (area, until, now + LEARN_EVERY, first)
+
+    @callback
+    def async_set_room(self, area_id: str, learn: bool = True, hold: float | None = None) -> None:
+        """A person says where the beacon is: the room now, and (learn) the signal pattern for later."""
+        if ar.async_get(self.hass).async_get_area(area_id) is None:
+            raise ValueError(f"Unknown area: {area_id}")
+        now = bluetooth.MONOTONIC_TIME()
+        values = self.engine.scanner_values(now)
+        self.engine.correct(area_id, now, hold, values)
+        saved = False
+        if learn:
+            saved = self.engine.learn(area_id, values)
+            if saved:
+                self._save()
+            self._learning = (area_id, now + LEARN_SECONDS, now + LEARN_EVERY, values)
+        self.last_correction = {
+            "area_id": area_id,
+            "at": dt_util.utcnow().isoformat(),
+            "learned": saved,
+            "scanners": len(values),
+        }
+        _LOGGER.info("%s: corrected to %s (pattern saved: %s, %d scanners)", self.entry.title, area_id, saved, len(values))
+        self._decide()
+        for update in list(self._listeners):
+            update()
+
+    @callback
+    def async_forget(self, area_id: str | None = None) -> int:
+        removed = self.engine.forget(area_id or None)
+        self._learning = None
+        self._save()
+        for update in list(self._listeners):
+            update()
+        return removed
 
     @callback
     def _tick(self, _now=None) -> None:
@@ -394,6 +479,14 @@ class RoomTracker:
             key=lambda i: (areas.get(i["area_id"], -999.0), i["status"] == "motion", i["last_change"]),
         )
         return {**best, "rssi": round(areas[best["area_id"]]) if best["area_id"] in areas else None}
+
+    @property
+    def hold_left(self) -> float | None:
+        until = self.engine.hold_until
+        if until is None:
+            return None
+        left = until - bluetooth.MONOTONIC_TIME()
+        return round(left) if left > 0 else None
 
     @property
     def last_seen_ago(self) -> float | None:
