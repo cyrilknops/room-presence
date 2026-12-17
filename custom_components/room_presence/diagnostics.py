@@ -99,6 +99,13 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: RoomPre
             "hold_s": tracker.hold_left,
             "last_correction": tracker.last_correction,
         },
+        "floor_plan": {
+            "map": tracker.floor_map.summary() if tracker.floor_map is not None else None,
+            "positions": {
+                m: ({"area_id": p.area, "floor_id": p.floor, "x": round(p.x, 1), "y": round(p.y, 1), "r": round(p.r, 1), "proxies": p.proxies} if p else None)
+                for m, p in tracker.positions.items()
+            },
+        },
         "beacon_addresses": {a: (round(now - t, 1) if t != float("inf") else "fixed") for a, t in tracker.addresses.items()},
         "access_points": tracker.ap_floor,
         "sources": sources,

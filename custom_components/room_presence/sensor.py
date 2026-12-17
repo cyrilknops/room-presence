@@ -16,7 +16,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import RoomPresenceConfigEntry
-from .const import DOMAIN, VERSION
+from .const import DOMAIN, POSITION_WRITE_M, VERSION
 from .tracker import RoomTracker
 
 
@@ -49,6 +49,8 @@ async def async_setup_entry(
     async_add_entities(
         [
             RoomSensor(tracker),
+            PositionRoomSensor(tracker, "soft"),
+            PositionRoomSensor(tracker, "free"),
             RawRoomSensor(tracker),
             StrongestSourceSensor(tracker),
             MotionRoomSensor(tracker),
@@ -93,7 +95,7 @@ class RoomSensor(_Base):
     _attr_icon = "mdi:home-account"
     # These change every few seconds: keep them out of the history database
     _unrecorded_attributes = frozenset(
-        {"areas", "scanners", "lead_db", "reason", "last_seen_s", "context", "wifi_floor", "learned_area", "learned_share", "hold_s"}
+        {"areas", "scanners", "lead_db", "reason", "last_seen_s", "context", "wifi_floor", "learned_area", "learned_share", "hold_s", "position"}
     )
 
     def __init__(self, tracker: RoomTracker) -> None:
@@ -127,6 +129,64 @@ class RoomSensor(_Base):
             "hold_s": t.hold_left,
             "patterns": t.engine.pattern_counts(),
             "last_correction": t.last_correction,
+            # The point inside this room on the floor plan (set_map), for a dashboard
+            "position": _position_attrs(t, t.positions.get("room")) if d and d.area else None,
+        }
+
+
+def _position_attrs(tracker: RoomTracker, pos: Any) -> dict[str, Any] | None:
+    """x, y and r in drawing units, rounded to POSITION_WRITE_M so small moves do not write a new state."""
+    if pos is None:
+        return None
+    fmap = tracker.floor_map
+    fl = fmap.data["floors"].get(pos.floor) if fmap is not None else None
+    per_m = fl["per_meter"] if fl else 1.0
+    q = max(POSITION_WRITE_M * per_m, 1e-6)
+    return {
+        "floor_id": pos.floor,
+        "x": round(round(pos.x / q) * q, 1),
+        "y": round(round(pos.y / q) * q, 1),
+        "r": round(round(pos.r / q) * q, 1),
+        "r_m": round(pos.r / per_m, 1),
+        "proxies": pos.proxies,
+    }
+
+
+class PositionRoomSensor(_Base):
+    """The room of the position on the floor plan: soft (pulled to Room) or free.
+
+    The state is the area name, like Room. Without a floor plan or a position it is the same as Room.
+    """
+
+    _unrecorded_attributes = frozenset({"x", "y", "r", "r_m", "proxies", "map_version"})
+
+    def __init__(self, tracker: RoomTracker, mode: str) -> None:
+        super().__init__(tracker)
+        self.mode = mode
+        self._attr_translation_key = f"{mode}_room"
+        self._attr_icon = "mdi:crosshairs-gps" if mode == "free" else "mdi:map-marker-account"
+        self._attr_unique_id = f"{tracker.entry.entry_id}_{mode}_room"
+
+    @property
+    def native_value(self) -> str | None:
+        return self.tracker.area_name(self.tracker.position_area(self.mode))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        t = self.tracker
+        area = t.position_area(self.mode)
+        d = t.decision
+        pos = t.positions.get(self.mode) if area else None
+        fmap = t.floor_map
+        return {
+            "room_presence": True,
+            "mode": self.mode,
+            "area_id": area,
+            "floor_id": t.engine.area_floor.get(area) if area else None,
+            "positioned": pos is not None,
+            "room": d.area if d else None,
+            **(_position_attrs(t, pos) or {}),
+            "map_version": fmap.version if fmap is not None else None,
         }
 
 
