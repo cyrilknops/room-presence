@@ -56,6 +56,7 @@ class Settings:
     learn_missing: float = -100.0  # dBm for a scanner that does not hear the beacon
     learn_max: int = 40  # patterns kept per room (the oldest go first)
     hold: float = 300.0  # s a correction holds the room (unless the phone moves)
+    position_dwell: float = 5.0  # s (floor plan positions): a new free or soft room must hold this long
 
 
 @dataclass
