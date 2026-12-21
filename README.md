@@ -26,6 +26,7 @@ Fast and stable room tracking for one BLE beacon (for example the iBeacon of the
 
 - `sensor.<name>_room`: the room (area name). Attributes: `area_id`, `floor_id`, `lead_db`, `reason`, `areas` (dB per room), `scanners` (dBm per scanner MAC now, with the offsets; for a position on a floor plan), `context`. The changing attributes are not saved in the history database.
 - `sensor.<name>_strongest_room` (diagnostic): the strongest room at this moment, without hold. Use it to compare.
+- `sensor.<name>_soft_room` and `sensor.<name>_free_room`: the room of the position on a floor plan (see below). Without a floor plan they are the same as the room.
 
 ## Corrections and learned rooms
 
@@ -46,6 +47,36 @@ data:
 - Later the nearest patterns (k nearest neighbours) name the room when they agree. This also finds rooms without a Bluetooth proxy of their own. When no pattern is near, the normal strongest-room rules decide.
 - `room_presence.forget_patterns` removes the patterns (all, or of one `room`).
 - The room sensor shows `learned_area`, `learned_share`, `patterns` (per room) and `last_correction`.
+
+## Floor plan positions
+
+When you send a floor plan, every tracker also gets a position on it, and two more rooms:
+
+- **Free room**: the room of the best point anywhere on the floor.
+- **Soft room**: the same, but a point outside the room of `sensor.<name>_room` costs a bit more, so it changes room less easily.
+
+The plan has, per floor id of Home Assistant, the scale, the rooms and the places of the Bluetooth proxies, all in the units of your drawing:
+
+```yaml
+action: room_presence.set_map
+data:
+  version: "2026-12-17"     # optional; shown as map_version on the sensors
+  floors:
+    main_floor:
+      per_meter: 62         # drawing units per metre
+      rooms:
+        - area: kitchen
+          points: "403,129 651,129 651,330 403,330"   # or [[403, 129], [651, 129], ...]
+      proxies:
+        - mac: "AA:BB:CC:DD:EE:01"    # the Bluetooth source of the proxy
+          x: 450
+          y: 200
+```
+
+- The plan is saved and used by all trackers. Send `floors: {}` to remove it.
+- The position is found on the floor of the room, when at least 2 proxies of that floor hear the beacon. The distance model is `10 ^ ((ref - dBm) / (10 * 2.6))` m, with the 1 m reference `ref` fitted per point (between -75 and -50 dBm), so only the differences between the proxies count. A proxy that is online but does not hear the beacon counts as far away.
+- A new free or soft room must be the best for **Floor plan room hold** (option, default 5 s), unless it is also the room of `sensor.<name>_room`. The point itself moves every second, with smoothing.
+- Attributes: `area_id`, `floor_id`, `positioned` (false: no position, the state is the room), `x`, `y`, `r` (uncertainty, drawing units), `r_m`, `proxies`, `map_version`. The room sensor has `position` with the point inside its own room. The position attributes are not saved in the history database.
 
 ## Setup
 

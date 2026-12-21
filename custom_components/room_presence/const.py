@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 DOMAIN: Final = "room_presence"
-VERSION: Final = "2026.12.1"
+VERSION: Final = "2026.12.2"
 
 CONF_BEACON: Final = "beacon"  # iBeacon "uuid_major_minor" or a fixed MAC address
 CONF_INTERACTIVE: Final = "interactive_entity"
@@ -25,9 +25,12 @@ TUNING: Final = {
     "motion_bonus": (4.0, 0, 20, 0.5, "dB"),
     "floor_penalty": (6.0, 0, 30, 0.5, "dB"),
     "away_after": (90.0, 10, 1800, 5, "s"),
+    "position_dwell": (5.0, 0, 60, 0.5, "s"),
 }
 
 UPDATE_INTERVAL: Final = 1.0  # s
+MAP_KEY: Final = "map"  # hass.data[DOMAIN][MAP_KEY]: the floor plan of set_map (shared by all trackers)
+POSITION_WRITE_M: Final = 0.2  # m a position must move before the sensors write it (at the 5 s update)
 LEARN_SECONDS: Final = 30.0  # s after a correction that more patterns are saved (when the phone stays)
 LEARN_EVERY: Final = 5.0  # s between two saved patterns in that time
 ADDRESS_TTL: Final = 1800.0  # s that a learned beacon address stays in use

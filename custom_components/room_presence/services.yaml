@@ -27,3 +27,15 @@ forget_patterns:
     room:
       selector:
         area:
+set_map:
+  fields:
+    version:
+      selector:
+        text:
+    floors:
+      required: true
+      example: >-
+        {"main_floor": {"per_meter": 62, "rooms": [{"area": "kitchen", "points": "403,129 651,129 651,330 403,330"}],
+        "proxies": [{"mac": "AA:BB:CC:DD:EE:01", "x": 450, "y": 200}]}}
+      selector:
+        object:

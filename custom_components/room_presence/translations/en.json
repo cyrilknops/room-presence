@@ -46,12 +46,14 @@
           "moving_dwell": "Switch time when moving",
           "motion_bonus": "Motion bonus",
           "floor_penalty": "Other floor penalty",
-          "away_after": "Unknown after no signal for"
+          "away_after": "Unknown after no signal for",
+          "position_dwell": "Floor plan room hold"
         },
         "data_description": {
           "bssid_floors": "One per line: BSSID = floor id, for example aa:bb:cc:dd:ee:ff = upstairs.",
           "margin": "How much stronger (dB) a new room must be.",
-          "dwell": "How long the new room must stay stronger."
+          "dwell": "How long the new room must stay stronger.",
+          "position_dwell": "With a floor plan (set_map): how long a new room must be the best before the free and soft room change."
         }
       }
     }
@@ -80,6 +82,12 @@
       },
       "motion_room": {
         "name": "Motion room"
+      },
+      "soft_room": {
+        "name": "Soft room"
+      },
+      "free_room": {
+        "name": "Free room"
       }
     }
   },
@@ -109,6 +117,20 @@
         "room": {
           "name": "Room",
           "description": "Only the patterns of this room. Empty: all rooms."
+        }
+      }
+    },
+    "set_map": {
+      "name": "Set floor plan",
+      "description": "Save the floor plan for all trackers: per floor the scale, the rooms and the positions of the Bluetooth proxies. With it, every tracker gets a position on the plan and the sensors Soft room and Free room. Send an empty floors list to remove the plan.",
+      "fields": {
+        "version": {
+          "name": "Version",
+          "description": "Optional text, for example a hash of the plan. The sensors show it as map_version, so a dashboard can see that the plan is up to date."
+        },
+        "floors": {
+          "name": "Floors",
+          "description": "Per floor id: per_meter (drawing units per metre), rooms (area and points) and proxies (mac, x, y)."
         }
       }
     }

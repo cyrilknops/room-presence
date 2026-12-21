@@ -28,6 +28,7 @@ from .const import (
     IBEACON_MANUFACTURER_ID,
     LEARN_EVERY,
     LEARN_SECONDS,
+    MAP_KEY,
     MOTION_CLASSES,
     MOTION_SKIP,
     MOTION_SKIP_PLATFORMS,
@@ -38,6 +39,7 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .engine import Context, Decision, RoomEngine, Settings
+from .position import MODES, FloorMap, Position, PositionFilter, PositionSettings, locate
 
 _LOGGER = logging.getLogger(__name__)
 MAC_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
@@ -128,6 +130,10 @@ class RoomTracker:
             self.addresses[cfg[CONF_BEACON].strip().upper()] = float("inf")
         settings = Settings(**{k: float(cfg.get(k, d[0])) for k, d in TUNING.items()})
         self.engine = RoomEngine(settings)
+        # Position on the floor plan (when a plan was sent with set_map): per mode room, soft and free
+        self.pos_settings = PositionSettings(dwell=settings.position_dwell)
+        self._filters = {m: PositionFilter(m, self.pos_settings) for m in MODES}
+        self.positions: dict[str, Position | None] = {}
         self.bssid_floors = parse_bssid_floors(cfg.get(CONF_BSSID_FLOORS))
         self.ap_floor: dict[str, str] = {}
         self.decision: Decision | None = None
@@ -345,6 +351,42 @@ class RoomTracker:
             )
         return ctx
 
+    # -------------------------------------------------------------- floor plan position
+    @property
+    def floor_map(self) -> FloorMap | None:
+        return self.hass.data.get(DOMAIN, {}).get(MAP_KEY)
+
+    @callback
+    def map_changed(self) -> None:
+        """A new floor plan: start the positions again and tell the sensors."""
+        for f in self._filters.values():
+            f.reset()
+        self.positions = {}
+        self._update_position(bluetooth.MONOTONIC_TIME())
+        for update in list(self._listeners):
+            update()
+
+    def _update_position(self, now: float) -> bool:
+        """The positions of this moment. True when the room of a mode changed."""
+        before = {m: p.area if p else None for m, p in self.positions.items()}
+        area = self.decision.area if self.decision else None
+        floor = self.engine.area_floor.get(area) if area else None
+        fmap = self.floor_map
+        grid = fmap.grid(floor) if fmap is not None and floor else None
+        fixes = {}
+        if grid is not None:
+            fixes = locate(grid, self.engine.scanner_values(now), self.engine.alive, area, self.pos_settings)
+        self.positions = {m: self._filters[m].update(now, fixes.get(m), floor if grid is not None else None, area) for m in MODES}
+        return any((p.area if p else None) != before.get(m) for m, p in self.positions.items())
+
+    def position_area(self, mode: str) -> str | None:
+        """The room of a mode: the position when there is one, else the room of the engine."""
+        area = self.decision.area if self.decision else None
+        if area is None:
+            return None
+        pos = self.positions.get(mode)
+        return pos.area if pos is not None and pos.area else area
+
     # -------------------------------------------------------------- loop
     def _decide(self) -> None:
         now = bluetooth.MONOTONIC_TIME()
@@ -367,6 +409,8 @@ class RoomTracker:
             _LOGGER.debug("%s: %s -> %s (%s)", self.entry.title, self.decision and self.decision.area, decision.area, decision.reason)
         self.decision = decision
         self.raw_best = decision.best
+        if self._update_position(now):
+            changed = True
         self._learn_more(now)
         if changed or int(now) % 5 == 0:
             for update in list(self._listeners):

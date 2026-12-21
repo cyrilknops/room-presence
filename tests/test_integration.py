@@ -349,3 +349,71 @@ async def test_set_room_unknown_area(hass: HomeAssistant) -> None:
     _step(hass, entry, fake, living=-60, kitchen=-80)
     with pytest.raises(ServiceValidationError), patch("custom_components.room_presence.tracker.bluetooth", fake):
         await hass.services.async_call(DOMAIN, "set_room", {"entity_id": "sensor.cyril_room", "room": "nope"}, blocking=True)
+
+
+async def test_floor_plan_gives_soft_and_free_room(hass: HomeAssistant) -> None:
+    from homeassistant.exceptions import ServiceValidationError
+    from homeassistant.helpers import floor_registry as fr
+
+    fake = FakeBT()
+    main = fr.async_get(hass).async_create("Main floor")
+    entry, living, kitchen = await _setup(hass, fake)
+    for a in (living, kitchen):
+        ar.async_get(hass).async_update(a.id, floor_id=main.floor_id)
+    entry.runtime_data._map_at = -1e9
+    _step(hass, entry, fake, living=-55, kitchen=-82)
+    await hass.async_block_till_done()
+
+    # No plan yet: the same room as Room, without a position
+    free = hass.states.get("sensor.cyril_free_room")
+    assert free.state == "Living Room"
+    assert free.attributes["positioned"] is False
+    assert hass.states.get("sensor.cyril_soft_room").state == "Living Room"
+    assert hass.states.get("sensor.cyril_room").attributes["position"] is None
+
+    plan = {
+        "version": "v1",
+        "floors": {
+            main.floor_id: {
+                "per_meter": 62,
+                "rooms": [
+                    {"area": living.id, "points": "0,0 400,0 400,200 0,200"},
+                    {"area": kitchen.id, "points": "400,0 800,0 800,200 400,200"},
+                ],
+                "proxies": [{"mac": LIVING, "x": 100, "y": 100}, {"mac": KITCHEN, "x": 700, "y": 100}],
+            }
+        },
+    }
+    res = await hass.services.async_call(DOMAIN, "set_map", plan, blocking=True, return_response=True)
+    assert res["version"] == "v1"
+    assert res["floors"][main.floor_id] == {"rooms": 2, "proxies": 2, "per_meter": 62.0}
+    with patch("custom_components.room_presence.tracker.bluetooth", fake):
+        await hass.async_block_till_done()
+    _step(hass, entry, fake, living=-55, kitchen=-82)
+    await hass.async_block_till_done()
+    free = hass.states.get("sensor.cyril_free_room")
+    assert free.attributes["positioned"] is True
+    assert free.attributes["map_version"] == "v1"
+    assert free.attributes["area_id"] == living.id
+    assert free.attributes["x"] < 400
+    assert hass.states.get("sensor.cyril_room").attributes["position"]["floor_id"] == main.floor_id
+
+    # The signals point to the kitchen: Room switches, and free follows at once (they agree)
+    for _ in range(8):
+        _step(hass, entry, fake, living=-70, kitchen=-60)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.cyril_room").state == "Kitchen"
+    assert hass.states.get("sensor.cyril_free_room").state == "Kitchen"
+    assert hass.states.get("sensor.cyril_soft_room").state == "Kitchen"
+
+    # A plan with a bad MAC is refused and the old plan stays
+    bad = {"floors": {main.floor_id: {**plan["floors"][main.floor_id], "proxies": [{"mac": "x", "x": 1, "y": 1}]}}}
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(DOMAIN, "set_map", bad, blocking=True)
+    assert hass.data[DOMAIN]["map"].version == "v1"
+
+    # An empty plan removes the positions
+    await hass.services.async_call(DOMAIN, "set_map", {"floors": {}}, blocking=True)
+    _step(hass, entry, fake, living=-55, kitchen=-82)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.cyril_free_room").attributes["positioned"] is False
